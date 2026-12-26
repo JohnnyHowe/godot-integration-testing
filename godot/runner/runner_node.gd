@@ -5,6 +5,7 @@ signal quit_requested(exit_code: int)
 
 const TestInstanceLoader := preload("./test_instance_loader.gd")
 const StatusLogger := preload("./status_logger.gd")
+const UserArgumentParser := preload("./user_argument_parser.gd")
 
 const TEST_SCRIPT_ARG_NAME := &"test_script_path"
 const TIMED_OUT_EXIT_CODE := 124
