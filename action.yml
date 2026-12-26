@@ -1,0 +1,102 @@
+name: Run Godot Integration Tests
+description: Acquire Godot, run integration tests, upload reports, and validate the result.
+
+inputs:
+  godot-version:
+    description: Godot version to acquire.
+    required: true
+  project-path:
+    description: Path to the Godot project relative to the repository root.
+    required: false
+    default: godot
+  max-concurrent-cases:
+    description: Maximum number of integration test cases to run concurrently.
+    required: false
+    default: "1"
+  process-timeout-seconds:
+    description: Maximum duration of each Godot test process.
+    required: false
+    default: "120"
+  import-timeout-seconds:
+    description: Maximum duration of the Godot project import.
+    required: false
+    default: "300"
+  artifact-name:
+    description: Name of the uploaded integration test report artifact.
+    required: false
+    default: integration-test-results
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve integration test paths
+      id: paths
+      shell: bash
+      run: |
+        results_root="${RUNNER_TEMP}/integration-testing"
+        mkdir -p "${results_root}"
+        echo "godot_cache=${results_root}/godot" >> "${GITHUB_OUTPUT}"
+        echo "human_report=${results_root}/integration-test-results.txt" >> "${GITHUB_OUTPUT}"
+        echo "json_report=${results_root}/integration-test-results.json" >> "${GITHUB_OUTPUT}"
+        echo "exit_code_file=${results_root}/integration-test-exit-code.txt" >> "${GITHUB_OUTPUT}"
+
+    - name: Cache Godot
+      uses: actions/cache@v4
+      with:
+        path: ${{ steps.paths.outputs.godot_cache }}
+        key: godot-${{ runner.os }}-${{ runner.arch }}-${{ inputs.godot-version }}
+
+    - name: Acquire Godot
+      id: godot
+      shell: bash
+      working-directory: ${{ inputs.project-path }}
+      run: |
+        executable="$(python -m addons.integration_testing.ci.acquire_godot \
+          --version "${{ inputs.godot-version }}" \
+          --install-directory "${{ steps.paths.outputs.godot_cache }}")"
+        echo "executable=${executable}" >> "${GITHUB_OUTPUT}"
+
+    - name: Run integration tests
+      continue-on-error: true
+      shell: bash
+      working-directory: ${{ inputs.project-path }}
+      run: |
+        python -m addons.integration_testing.runner \
+          --godot-executable "${{ steps.godot.outputs.executable }}" \
+          --human-report "${{ steps.paths.outputs.human_report }}" \
+          --json-report "${{ steps.paths.outputs.json_report }}" \
+          --exit-code-file "${{ steps.paths.outputs.exit_code_file }}" \
+          --max-concurrent-cases "${{ inputs.max-concurrent-cases }}" \
+          --process-timeout-seconds "${{ inputs.process-timeout-seconds }}" \
+          --import-timeout-seconds "${{ inputs.import-timeout-seconds }}"
+
+    - name: Log integration test report
+      if: always()
+      shell: bash
+      run: |
+        report="${{ steps.paths.outputs.human_report }}"
+        if [[ -f "${report}" ]]; then
+          cat "${report}"
+        else
+          echo "::warning::Human-readable integration test report was not created: ${report}"
+        fi
+
+    - name: Upload integration test reports
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: |
+          ${{ steps.paths.outputs.human_report }}
+          ${{ steps.paths.outputs.json_report }}
+        if-no-files-found: warn
+
+    - name: Validate integration test results
+      if: always()
+      shell: bash
+      working-directory: ${{ inputs.project-path }}
+      run: |
+        python -m addons.integration_testing.ci.validate_results \
+          --human-report "${{ steps.paths.outputs.human_report }}" \
+          --json-report "${{ steps.paths.outputs.json_report }}" \
+          --exit-code-file "${{ steps.paths.outputs.exit_code_file }}"
